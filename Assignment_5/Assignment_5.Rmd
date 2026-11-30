@@ -45,7 +45,7 @@ Should the data be normalized? If not, how should they be used in the cluster an
 
 ## Setup
 ```{r}
-cereals <- read.csv("Cereals.csv") # [#TODO] change path if csv isn't in the same folder as the Rmd
+cereals <- read.csv("Cereals.csv")
 
 #drop any cereal w/ a missing value
 colSums(is.na(cereals))
