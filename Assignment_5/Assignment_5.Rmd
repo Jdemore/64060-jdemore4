@@ -1,0 +1,215 @@
+---
+title: "A5 Hierarchical Clustering"
+author: "Joseph Demore"
+date: '`r Sys.Date()`'
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r, message=FALSE, warning=FALSE}
+# short block to check if the packages are installed; will download and install any that are not.
+packages <- c("cluster")
+
+for (pkg in packages) {
+  if (!requireNamespace(pkg, quietly = TRUE)) install.packages(pkg, repos = "https://cloud.r-project.org")
+  library(pkg, character.only = TRUE)
+}
+```
+
+### Directions
+```
+Directions
+The dataset Cereals.csv includes nutritional information, store display, and consumer ratings for
+77 breakfast cereals.
+Data Preprocessing. Remove all cereals with missing values.
+● Apply hierarchical clustering to the data using Euclidean distance to the normalized
+measurements. Use Agnes to compare the clustering from single linkage, complete
+linkage, average linkage, and Ward. Choose the best method.
+● How many clusters would you choose?
+● Comment on the structure of the clusters and on their stability. Hint: To check stability,
+partition the data and see how well clusters formed based on one part apply to the other
+part. To do this:
+● Cluster partition A
+● Use the cluster centroids from A to assign each record in partition B (each record
+is assigned to the cluster with the closest centroid).
+● Assess how consistent the cluster assignments are compared to the
+assignments based on all the data.
+● The elementary public schools would like to choose a set of cereals to include in their
+daily cafeterias. Every day a different cereal is offered, but all cereals should support a
+healthy diet. For this goal, you are requested to find a cluster of “healthy cereals.”
+Should the data be normalized? If not, how should they be used in the cluster analysis?
+```
+
+## Setup
+```{r}
+cereals <- read.csv("Cereals.csv") # [#TODO] change path if csv isn't in the same folder as the Rmd
+
+#drop any cereal w/ a missing value
+colSums(is.na(cereals))
+cereals <- na.omit(cereals)
+nrow(cereals) #77 -> 74
+rownames(cereals) <- cereals$name #names as row names so the dendrogram shows cereal labels
+
+#numeric measurements, cols 4-16 (calories to rating)
+numVars <- names(cereals)[4:16]
+cerealNum <- cereals[, numVars]
+```
+
+## 1. Comparing linkage methods
+```{r}
+#normalize, then euclidean distance
+cerealNorm <- scale(cerealNum)
+d <- dist(cerealNorm, method = "euclidean")
+
+#agnes w/ each linkage, ac = agglomerative coefficient
+methods <- c(single = "single", complete = "complete", average = "average", ward = "ward")
+acValues <- sapply(methods, function(m) agnes(d, method = m)$ac)
+round(acValues, 3)
+```
+
+### Result
+```
+Ward is the best method, highest agglomerative coefficient (closer to 1 = stronger structure):
+- single   0.607
+- complete 0.835
+- average  0.777
+- ward     0.905
+
+Ward joins the 2 clusters w/ the least loss of information each step, which gives compact
+clusters of roughly equal size.
+```
+
+## 2. Number of clusters
+```{r}
+hcWard <- agnes(d, method = "ward")
+hcWardTree <- as.hclust(hcWard) #hclust version for cutree + rect.hclust
+
+#heights of the top merges, big drop between 2 heights = good place to cut
+mergeHeights <- sort(hcWard$height, decreasing = TRUE)[1:7]
+data.frame(height = round(mergeHeights[1:6], 2),
+           dropToNext = round(-diff(mergeHeights), 2),
+           clustersIfCutBelow = 2:7)
+```
+
+```{r, fig.width = 12, fig.height = 7}
+bestK <- 5
+
+plot(hcWardTree, cex = 0.45, hang = -1, main = "Ward dendrogram, k = 5", xlab = "", sub = "")
+rect.hclust(hcWardTree, k = bestK, border = 1:bestK)
+
+cl <- cutree(hcWardTree, bestK)
+table(cl)
+```
+
+### Result
+```
+5 clusters.
+- Biggest drop in merge height is between the 4th and 5th merge from the top
+(13.00 -> 10.12, drop of 2.88). A cutoff in that gap gives 5 clusters.
+- k = 2 is the next biggest drop (2.45) but 2 groups is too broad to find a healthy group.
+Sizes: 3 / 20 / 21 / 21 / 9.
+```
+
+## 3. Structure + stability
+
+### Structure
+```{r}
+#centroids in original units
+clProfile <- aggregate(cerealNum, by = list(cluster = cl), FUN = mean)
+clProfile[, -1] <- round(clProfile[, -1], 1)
+clProfile
+round(colMeans(cerealNum), 1) #overall avg
+
+#names assigned from the centroids so they stay right if the numbering changes
+nameClusters <- function(centers) {
+  clNames <- rep("Fruit, Nut + Bran Blends", nrow(centers))
+  clNames[which.max(centers[, "fiber"])]  <- "High Fiber Bran"
+  clNames[which.min(centers[, "sodium"])] <- "Unsweetened Whole Grain"
+  clNames[which.max(centers[, "sugars"])] <- "Sugary Kids Cereals"
+  clNames[which.max(centers[, "sodium"])] <- "Plain Fortified Flakes"
+  clNames
+}
+
+clNames <- nameClusters(clProfile[, numVars])
+cereals$clusterName <- clNames[cl]
+tapply(cereals$name, cereals$clusterName, paste, collapse = ", ")
+```
+
+### Result
+```
+High Fiber Bran (3) - most fiber (11 g vs 2.2 avg) + protein, fewest calories (63), top rating (73.8)
+Unsweetened Whole Grain (9) - almost no sodium (1.7 mg), lowest sugar (2.3 g) + fat (0.1 g), rating 63.0
+Plain Fortified Flakes (21) - highest sodium (226 mg), carbs + vitamins, low sugar (3.3 g) + fiber (1.7 g)
+Fruit, Nut + Bran Blends (20) - highest calories (124) + fat (2.0 g), above avg fiber + sugar (9.3 g)
+Sugary Kids Cereals (21) - highest sugar (11.3 g), lowest fiber (0.6 g) + protein, lowest rating (28.8)
+
+3 big clusters of 20-21 and 2 small healthy ones. They separate mainly on sugar/fiber, then
+on sodium/vitamins.
+```
+
+### Stability
+```{r}
+#partition A = random half, B = other half
+set.seed(123)
+idxA <- sample(nrow(cerealNorm), round(nrow(cerealNorm) / 2))
+partA <- cerealNorm[idxA, ]
+partB <- cerealNorm[-idxA, ]
+
+#cluster A, then assign each B record to the closest A centroid
+clA <- cutree(as.hclust(agnes(dist(partA), method = "ward")), bestK)
+centA <- aggregate(partA, by = list(clA), FUN = mean)[, -1]
+clB <- apply(partB, 1, function(r) which.min(colSums((t(centA) - r)^2)))
+
+#compare to the clusters from all the data
+fullA <- cereals$clusterName[idxA]
+fullB <- cereals$clusterName[-idxA]
+table(partitionA = clA, fullData = fullA)
+table(partitionB = clB, fullData = fullB)
+
+#label each A cluster w/ the full-data cluster most of its members are in, then check B
+labelA <- sapply(1:bestK, function(j) names(which.max(table(fullA[clA == j]))))
+hitB <- labelA[clB] == fullB
+round(mean(hitB), 3)
+round(tapply(hitB, fullB, mean), 3)
+```
+
+### Result
+```
+73.0% of partition B records get the same cluster as w/ all the data.
+- Sugary Kids Cereals 100%, Plain Fortified Flakes 100%, Fruit, Nut + Bran Blends 75%
+- High Fiber Bran 0%, Unsweetened Whole Grain 0%
+- All 3 bran cereals landed in B so A couldn't form that cluster, and in A the whole grain
+cereals merged w/ the plain flakes.
+
+Moderately stable. The 3 big clusters hold up, the 2 small ones don't form w/ only half the data.
+```
+
+## 4. Healthy cereals
+```{r}
+round(sapply(cerealNum, range), 1)
+
+#only the nutrition vars, still normalized
+healthVars <- c("calories", "protein", "fat", "sodium", "fiber", "carbo", "sugars", "potass", "vitamins")
+healthNorm <- scale(cerealNum[, healthVars])
+clHealth <- cutree(as.hclust(agnes(dist(healthNorm), method = "ward")), bestK)
+table(allVars = cereals$clusterName, healthOnly = clHealth)
+```
+
+### Result
+```
+Healthy cluster: Unsweetened Whole Grain (9 cereals)
+- Frosted Mini-Wheats, Maypo, Puffed Rice, Puffed Wheat, Raisin Squares, Shredded Wheat,
+Shredded Wheat 'n'Bran, Shredded Wheat spoon size, Strawberry Fruit Wheats
+- Avg 82 calories, 2.3 g sugar, 0.1 g fat, 1.7 mg sodium.
+- High Fiber Bran (100% Bran, All-Bran, All-Bran w/ Extra Fiber) can be added for 12 total.
+
+Should the data be normalized? Yes.
+- The vars are in different units (calories, g, mg, %). Unnormalized, sodium (0-320) and
+potass (15-330) would decide the distances over fat (0-5), fiber (0-14) and sugars (0-15).
+- What changes for this goal is which vars go in: only the 9 nutrition vars (no shelf, weight,
+cups, rating), still normalized. That gives the same 2 healthy clusters w/ the same members.
+- The centroids are read in original units to decide which cluster is healthy.
+```
